@@ -1,7 +1,7 @@
 # GhostPass Android 키오스크 SDK — 개발자 문서
 
-> **버전** 1.0.0 · **지원 플랫폼** Android API 23+ · **배포 형식** Maven repository
-> **최종 업데이트** 2026년 4월 17일
+> **버전** 1.1.0 · **지원 플랫폼** Android API 23+ · **배포 형식** Maven repository
+> **최종 업데이트** 2026년 12월 18일
 
 ---
 
@@ -23,22 +23,23 @@
 
 GhostPass 키오스크 SDK는 Android 키오스크 단말에 비접촉 얼굴 인증을 통합하기 위한 보안 SDK입니다. 인증 준비, 얼굴 검출, Liveness Detection, 얼굴 특징 추출, 서버 인증 연동을 SDK 내부에서 처리합니다.
 
-공개 진입점은 아래 5개입니다.
+초기화가 끝나면 인증 방식에 따라 다음 API를 사용합니다.
 
-```kotlin
-initialize(context, apiKey, kioskId, beaconConfig)
-→ detection(faceImage, width, height, rotationDegrees)
-→ preparePhoneAuth(faceImage, width, height, rotationDegrees)
-→ submitPhoneAuth(deviceId)
-→ reset()
-```
+| 작업 | `GoPassKioskSdk` 호출 |
+|---|---|
+| 초기화 | `initialize(context, apiKey, kioskId, beaconConfig)` |
+| 얼굴 인증 | 프레임마다 `detection()` 호출 |
+| 휴대폰 인증 | `preparePhoneAuth()` 성공 후 `submitPhoneAuth(deviceId)` 호출 |
+| 인증 대기 기기 확인 | `connectedDeviceIds` 구독 |
+| 라이브니스 설정 | `setLivenessEnabled(enabled)`로 설정하고 `livenessEnabled`로 확인 |
+| 자원 정리 | `reset()` |
 
 ### 1.2 주요 기능
 
 | 기능 | 설명 |
 |------|------|
 | 근접 인증 지원 | 사용자 앱이 키오스크 인근에서 인증을 시작할 수 있도록 필요한 준비를 지원 |
-| 얼굴 인증 | 카메라 프레임에서 얼굴 검출, Liveness, 특징 추출, 서버 인증까지 수행 |
+| 얼굴 인증 | 카메라 프레임에서 얼굴 검출, 라이브니스 검사(선택), 특징 추출, 서버 인증까지 수행 |
 | 휴대폰 인증 | 얼굴을 먼저 촬영한 뒤 `deviceId` 기반 단일 세션 인증 수행 |
 | 인증 준비 상태 관리 | 초기화 후 인증에 필요한 서버 연동 상태를 SDK가 자동으로 유지 |
 | 자동 복구 | 네트워크나 블루투스 상태 변화 시 필요한 기능을 자동으로 다시 활성화 |
@@ -52,17 +53,18 @@ initialize(context, apiKey, kioskId, beaconConfig)
 
 ② SDK 초기화 (앱 실행 시 1회)
    initialize()
-   → 프로비저닝 필요 시 수행
-   → FaceSDK 초기화
+   → 필요 시 키오스크 등록
+   → 얼굴 인증 기능 준비
    → 근접 인증 기능 활성화
    → 인증 준비 완료
 
 ③ 얼굴 인증
    detection()
    → 얼굴 검출
-   → Liveness 검사
+   → 라이브니스 검사(활성화한 경우)
    → 특징 추출
-   → 서버 인증 시도
+   → Authenticating 반환 후 다음 프레임도 계속 전달
+   → 이후 detection() 호출에서 최종 결과 확인
 
 ④ 휴대폰 인증
    preparePhoneAuth()
@@ -71,44 +73,33 @@ initialize(context, apiKey, kioskId, beaconConfig)
    → 휴대폰 인증 요청 및 결과 확인
 ```
 
-### 1.4 최소 요구 사항
+### 1.4 실행 환경과 빌드 기준
 
 | 항목 | 값 |
 |------|----|
 | Android `minSdk` | 23 |
-| Android `compileSdk` | 35 |
+| Android `compileSdk` | SDK 빌드 기준 35 |
 | Kotlin | 2.1+ 권장 |
 | Java / JVM | 17 |
 | 네이티브 ABI | `arm64-v8a` |
 | 카메라 입력 | NV21 포맷 프레임 |
+| 블루투스 | BLE 비콘 송출 지원 |
+| 최초 등록 | 네트워크 연결 및 Google Play 기기 무결성 확인이 가능한 환경 |
 
-### 1.5 파트너 앱 설정 요구사항
+### 1.5 런타임 권한
 
-호스트 앱에서 아래 권한을 선언해야 합니다.
+Maven으로 SDK를 추가하면 아래 두 권한은 앱의 Manifest에 자동으로 병합됩니다. 앱에서는 사용 전에 허용 여부를 확인하고, 권한이 없으면 요청하세요.
 
-| 권한 | 설명 |
-|------|------|
-| `INTERNET` | 서버 통신 |
-| `BLUETOOTH` | 근접 인증 기능 지원 (Android 11 이하) |
-| `BLUETOOTH_ADVERTISE` | 근접 인증 기능 지원 (Android 12+) |
-| `CAMERA` | 얼굴 인증 프레임 수집 |
-
-추가 참고:
-
-- `BLUETOOTH_ADVERTISE`는 Android 12 이상에서 런타임 허용이 필요합니다.
-- SDK 라이브러리 Manifest에는 `ACCESS_NETWORK_STATE`가 포함되어 있어 네트워크 상태 감지에 사용됩니다.
+| 권한 | 대상 | 확인 시점 |
+|---|---|---|
+| `BLUETOOTH_ADVERTISE` | Android 12 이상 | `initialize()` 호출 전 |
+| `CAMERA` | Android 6 이상 | 얼굴 인증 또는 휴대폰 인증 준비를 위해 카메라를 열기 전 |
 
 ---
 
 ## 2. 설치
 
-현재 배포 정책은 아래와 같습니다.
-
-| 대상 | 배포 Variant | 저장소 | Artifact |
-|------|-------------|--------|----------|
-| 파트너사 | `devRelease` | Public Pages | `com.ghostpass:gopass-kiosk-sdk-dev:1.0.0` |
-
-### 2.1 파트너사용 사용자(`devRelease`)
+### 2.1 Maven 저장소 설정
 
 파트너사 SDK는 모두 Public Pages 저장소를 사용합니다.
 
@@ -127,23 +118,21 @@ dependencyResolutionManagement {
 }
 ```
 
-`app/build.gradle.kts`
+### 2.2 SDK 의존성 추가
 
-개발용 공개 빌드(`devRelease`) 연동:
+`app/build.gradle.kts`에 다음 의존성을 추가하세요.
 
 ```kotlin
 dependencies {
-    implementation("com.ghostpass:gopass-kiosk-sdk-dev:1.0.0")
+    implementation("com.ghostpass:gopass-kiosk-sdk-dev:1.1.0")
+
+    // 앱에서 코루틴과 CameraX 예제를 사용할 때 기존 의존성이 없으면 추가
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.camera:camera-core:1.4.1")
 }
 ```
 
-### 2.3 공통 Manifest 예시
-
-```xml
-<uses-permission android:name="android.permission.INTERNET" />
-<uses-permission android:name="android.permission.CAMERA" />
-```
-> Android 12 (API 31) 이상에서는 `BLUETOOTH_ADVERTISE` 권한을 **런타임**에 직접 요청해야 합니다.
+서버 통신에 필요한 `android.permission.INTERNET`이 앱의 Manifest에 없으면 추가하세요. 런타임 요청은 필요하지 않습니다.
 
 ---
 
@@ -175,11 +164,11 @@ GhostPass 담당자에게 다음 정보를 전달합니다.
 
 | 구분 | 저장소 | Artifact |
 |------|--------|----------|
-| 파트너사용 | `https://ghostpass-ai.github.io/ghostpass-sdk-distribution/kiosk-sdk` | `com.ghostpass:gopass-kiosk-sdk-dev:1.0.0` |
+| 파트너사용 | `https://ghostpass-ai.github.io/ghostpass-sdk-distribution-dev/kiosk-sdk` | `com.ghostpass:gopass-kiosk-sdk-dev:1.1.0` |
 
 ### 3.2 API Key 관리
 
-소스 코드에 하드코딩하지 말고 `local.properties`, CI secret, 또는 안전한 런타임 주입 방식을 사용하세요.
+아래 예제의 `BuildConfig.GHOSTPASS_API_KEY`는 앱의 빌드 설정에서 정의한 필드입니다. API Key를 소스 코드에 하드코딩하지 말고 `local.properties`, CI secret, 또는 안전한 런타임 주입 방식을 사용하세요.
 
 ```properties
 GHOSTPASS_API_KEY=gp_dev_xxxxxxxxxxxxxxxxx
@@ -213,7 +202,8 @@ GoPassKioskSdk.initialize(
 | `major` | `Int` | 발급받은 설정값 | `0..65535` |
 | `minor` | `Int` | 발급받은 설정값 | `0..65535` |
 
-입력값이 비어 있거나 형식이 맞지 않으면 `initialize()`에서 `GP001`이 발생합니다.
+API Key와 `KioskId`의 각 필드는 공백일 수 없습니다. UUID는 8-4-4-4-12자리의 16진수 형식으로 전달하세요.
+필수 입력값이 비어 있거나 UUID 형식 또는 major/minor 범위가 맞지 않으면 `GP001`이 발생합니다. 서버에서 키오스크 ID 규격을 거부하면 `GP005`, API Key 인증에 실패하면 `GP903`을 받습니다.
 
 ---
 
@@ -245,8 +235,8 @@ suspend fun initialize(
 동작:
 
 - 입력값 검증
-- 필요 시 프로비저닝 수행
-- FaceSDK 초기화
+- 필요 시 키오스크 등록
+- 얼굴 인증 기능 준비
 - 근접 인증 기능 활성화
 - 인증 가능 상태 준비
 
@@ -259,11 +249,9 @@ suspend fun initialize(
 
 `initialize()` 성공 후 인증 준비 상태와 서버 연결은 SDK가 자동 관리합니다.
 
-현재 1.0.0 기준:
+연결이 일시적으로 불안정해지면 SDK가 복구를 시도합니다. `GoPassKioskSdk.connectedDeviceIds`는 현재 인증 세션의 기기 ID를 최신 세션 순으로 제공하는 `StateFlow<List<String>>`입니다. 목록이 비어 있어도 서버 연결이 끊겼다고 판단할 수 없습니다.
 
-- 별도의 연결 상태 조회 API는 제공하지 않습니다.
-- 앱에서는 `initialize()` 성공 여부와 `detection()`/`submitPhoneAuth()` 결과만 기준으로 연동하면 됩니다.
-- 연결이 일시적으로 불안정해져도 SDK가 자동으로 복구를 시도합니다.
+초기화 성공 후 구독하고, `reset()` 후 다시 초기화했다면 새로 구독하세요. 초기화 전에 이 속성에 접근하면 `GoPassSdkException`(`GP006`)이 발생합니다.
 
 ### 4.3 `detection()`
 
@@ -284,20 +272,27 @@ suspend fun detection(
 | `faceImage` | `ByteArray?` | NV21 프레임 |
 | `width` | `Int` | 프레임 너비 |
 | `height` | `Int` | 프레임 높이 |
-| `rotationDegrees` | `Int` | CameraX 회전 각도 |
+| `rotationDegrees` | `Int` | CameraX의 `image.imageInfo.rotationDegrees` 값(0, 90, 180, 270) |
 
-응답:
+반환 타입은 `GoPassAuthResult`입니다.
 
 ```kotlin
 sealed class GoPassAuthResult {
     data class PrecheckGuide(val reasons: List<FailReason>) : GoPassAuthResult()
-    data object Success : GoPassAuthResult()
+
+    data object Authenticating : GoPassAuthResult()
+
+    data class Success(val deviceId: String) : GoPassAuthResult()
+
     data class ServerAuthFailed(
         val message: String,
-        val errorCode: ErrorCode
+        val errorCode: ErrorCode,
+        val causeCode: String? = null,
     ) : GoPassAuthResult()
 }
 ```
+
+`Authenticating`은 얼굴 인증이 진행 중이라는 뜻입니다. 프레임 전달을 계속하고 이후 `detection()`이 `Success`를 반환할 때만 인증을 승인하세요.
 
 `PrecheckGuide`의 주요 이유:
 
@@ -310,18 +305,27 @@ sealed class GoPassAuthResult {
 | `INVALID_POSITION` | 얼굴 위치 불량 |
 | `INVALID_SIZE_MAX` | 너무 가까움 |
 | `INVALID_SIZE_MIN` | 너무 멂 |
+| `LOW_FACE_QUALITY` | 얼굴 이미지 품질 부족 |
 | `LOW_LANDMARK_CONFIDENCE` | 랜드마크 신뢰도 낮음 |
-| `LIVENESS_NOT_CONFIRMED` | Liveness 수집 중 |
-| `LIVENESS_TX_FAILED` | Liveness 실패 |
+| `LIVENESS_NOT_CONFIRMED` | 라이브니스 검사 기준 미달. 다음 프레임에서 재시도 |
 | `NO_SESSION` | 인증 대기 세션 없음 |
-| `ALREADY_IN_PROGRESS` | 인증 진행 중 |
+| `ALREADY_IN_PROGRESS` | 라이브니스 검사에 필요한 프레임 수집 중 또는 다른 인증 처리 중 |
 | `OOM` | 메모리 부족 |
 | `UNKNOWN` | 기타 일시 오류 |
 
-참고:
+반환 규칙:
 
-- 인증 가능한 사용자가 없으면 `NO_SESSION`이 반환될 수 있습니다.
-- 인증 실패 후에는 다음 프레임에서 다시 시도할 수 있습니다.
+| 결과 | 설명 |
+|------|------|
+| `PrecheckGuide` | 얼굴 상태나 인증 대기 상태 안내. 인증 가능한 사용자가 없으면 `NO_SESSION`이 포함될 수 있습니다. |
+| `Authenticating` | 인증 진행 중 |
+| `Success` | 얼굴 인증 성공 |
+| `ServerAuthFailed(GP101)` | 인증 결과 대기 시간 초과 |
+| `ServerAuthFailed(GP102)` | 인증 거절 또는 인증 실패 |
+| `ServerAuthFailed(GP103)` | 인증 흐름 오류 |
+| `ServerAuthFailed(GP104)` | 라이브니스 검사 연속 3회 실패 |
+| `ServerAuthFailed(GP901)` | 네트워크 단절 또는 서버 연결 불안정 |
+| `ServerAuthFailed(GP904)` | 인증 처리 오류 |
 
 ### 4.4 `preparePhoneAuth()`
 
@@ -337,15 +341,19 @@ suspend fun preparePhoneAuth(
 
 용도:
 
-- 휴대폰 인증에 필요한 얼굴 검증 단계만 먼저 수행합니다.
+- 얼굴 인증과 동일한 NV21 형식과 회전 각도로 프레임을 전달하세요. `PrecheckGuide`를 받으면 다음 프레임으로 `preparePhoneAuth()`를 다시 호출하세요.
 - 성공 시 `submitPhoneAuth(deviceId)`를 호출할 수 있는 상태가 됩니다.
-- 이후 `submitPhoneAuth(deviceId)`를 호출할 수 있습니다.
+- 이때의 `Success`는 준비 완료를 뜻하며 `deviceId`는 빈 문자열입니다. 최종 인증은 `submitPhoneAuth()`의 결과로 판단하세요.
 
-동작 제약:
+반환 규칙:
 
-- 준비 상태의 유효 시간은 30초입니다.
-- 결과 타입은 `detection()`과 동일하게 `GoPassAuthResult`입니다.
-- 네트워크가 끊겨 있으면 `ServerAuthFailed(GP901)`가 반환될 수 있습니다.
+| 결과 | 설명 |
+|------|------|
+| `PrecheckGuide` | 얼굴 조건 미충족, 라이브니스 확인 중 또는 다른 인증 진행 중 |
+| `Success` | 휴대폰 인증 준비 완료. 30초 안에 `submitPhoneAuth(deviceId)`를 호출하세요. |
+| `ServerAuthFailed(GP103)` | `reset()` 진행 중 등 인증 준비가 불가능한 상태 |
+| `ServerAuthFailed(GP104)` | 라이브니스 검사 연속 3회 실패 |
+| `ServerAuthFailed(GP901)` | 네트워크 단절 |
 
 ### 4.5 `submitPhoneAuth()`
 
@@ -357,7 +365,7 @@ suspend fun submitPhoneAuth(deviceId: String): GoPassAuthResult
 용도:
 
 - `preparePhoneAuth()` 이후 `deviceId`를 사용해 휴대폰 인증을 완료합니다.
-- `deviceId` 기준으로 휴대폰 인증 요청을 전송하고 결과를 반환합니다.
+- `deviceId`에는 [파트너 서버에 등록한 사용자 기기 ID](../../README.md#14-deviceid와-유저-매핑)를 전달하세요. 휴대폰 번호나 준비 결과의 빈 문자열을 전달하지 마세요.
 
 반환 규칙:
 
@@ -366,15 +374,21 @@ suspend fun submitPhoneAuth(deviceId: String): GoPassAuthResult
 | `Success` | 휴대폰 인증 성공 |
 | `PrecheckGuide(ALREADY_IN_PROGRESS)` | 인증 진행 중 |
 | `ServerAuthFailed(GP101)` | 결과 대기 시간 초과 |
-| `ServerAuthFailed(GP102)` | 인증 거절 |
-| `ServerAuthFailed(GP103)` | 기타 인증 흐름 오류 |
-| `ServerAuthFailed(GP201)` | 저장 랜드마크 만료 |
+| `ServerAuthFailed(GP102)` | 인증 거절 또는 인증 처리 실패 |
+| `ServerAuthFailed(GP103)` | 인증 준비가 되지 않았거나 인증 흐름에 오류 발생 |
+| `ServerAuthFailed(GP201)` | 준비한 얼굴 정보의 유효 시간 만료 |
+| `ServerAuthFailed(GP901)` | 네트워크 연결 또는 요청 처리 실패 |
+| `ServerAuthFailed(GP902)` | 서버 응답 오류 |
+| `ServerAuthFailed(GP903)` | API Key 인증 실패 |
+| `ServerAuthFailed(GP904)` | 세션 구성 또는 인증 처리 오류 |
 
 추가 참고:
 
-- 결과 대기 시간은 현재 8초입니다.
-- `preparePhoneAuth()`가 먼저 성공해야 합니다.
-- 준비 상태가 없거나 이미 정리된 상태면 `GP103`이 반환될 수 있습니다.
+- 인증 결과 대기 시간은 최대 8초입니다. 세션 생성과 전송에 걸리는 시간은 별도입니다.
+- `preparePhoneAuth()`가 먼저 성공해야 합니다. 휴대폰 인증에서 `GP104`는 라이브니스를 검사하는 준비 단계에서만 반환됩니다.
+- `preparePhoneAuth()` 성공 후 30초 이내에 `submitPhoneAuth(deviceId)`를 호출하세요.
+- 유효 시간이 만료되거나 인증에 실패해 다시 시도할 때는 `preparePhoneAuth()`부터 진행하세요.
+- 인증이 진행 중이면 중복 제출하지 말고 진행 중인 요청의 결과를 기다리세요.
 
 ### 4.6 `reset()`
 
@@ -390,13 +404,25 @@ suspend fun reset(): Boolean
 
 반환:
 
-- `true`: 정상 정리 완료
+- `true`는 정상 정리 완료를 뜻합니다.
+- 초기화 전에는 `GP006`, 자원 정리에 실패하면 `GP905` 예외가 발생합니다. `GP905`가 발생한 뒤에도 `initialize()`를 다시 호출할 수 있습니다.
 
 권장 호출 시점:
 
 - 다른 `KioskId` 또는 `BeaconConfig`로 재초기화해야 할 때
 - 앱에서 SDK 상태를 완전히 초기화해야 할 때
 - 복구 불가 상태에서 명시적으로 자원을 정리할 때
+
+### 4.7 라이브니스 설정
+
+라이브니스 검사는 기본적으로 꺼져 있습니다. 활성화하면 `detection()`과 `preparePhoneAuth()`에서 검사합니다. 연속 3회 실패하면 두 API 모두 `ServerAuthFailed`로 `GP104`를 반환합니다.
+
+```kotlin
+GoPassKioskSdk.setLivenessEnabled(true)
+val enabled = GoPassKioskSdk.livenessEnabled
+```
+
+초기화 전에도 설정할 수 있으며 같은 앱 프로세스에서 `reset()` 후에도 설정이 유지됩니다.
 
 ---
 
@@ -408,6 +434,8 @@ suspend fun reset(): Boolean
 - 이전 호출이 끝나기 전에 다음 프레임을 보내지 않도록 중복 호출 방지 처리를 권장합니다.
 - 권장 입력 해상도는 `960x1280`입니다.
 - 입력 프레임은 NV21 변환 후 전달하세요.
+- 인증을 종료하거나 `reset()`을 호출하기 전에 프레임 전달을 중지하세요. 초기화가 끝나기 전에는 인증 API를 호출하지 마세요.
+- 휴대폰 인증 준비에 성공하면 프레임 전달을 멈추고 `submitPhoneAuth()`를 한 번만 호출하세요. 새 인증을 시작할 때 프레임 전달을 재개하세요.
 
 ### 5.2 자동 복구 정책
 
@@ -419,17 +447,19 @@ suspend fun reset(): Boolean
 
 | 항목 | 값 |
 |------|----|
+| 얼굴 인증 결과 대기 시간 | 7초 |
 | 휴대폰 인증 준비 유효 시간 | 30초 |
 | 휴대폰 인증 결과 대기 시간 | 8초 |
 
-### 5.4 Fatal 예외가 발생하는 경우
+### 5.4 `GoPassSdkException`이 발생하는 경우
 
-아래 경우에는 `GoPassSdkException`이 바로 발생할 수 있습니다.
+대표적인 예외 발생 조건입니다. `reset()`을 마친 뒤에는 다시 초기화해야 합니다.
 
 - `initialize()` 이전에 `detection()` 호출
 - `initialize()` 이전에 `preparePhoneAuth()` 호출
 - `initialize()` 이전에 `submitPhoneAuth()` 호출
-- `initialize()` 이전에 `reset()` 호출
+- `initialize()` 이전에 `reset()` 호출 또는 `connectedDeviceIds` 접근
+- `reset()` 중 자원 정리 실패
 - 초기화 중 입력값 검증 실패
 - 필수 블루투스 권한 부족, 블루투스 비활성, 지원되지 않는 기기 환경
 
@@ -437,54 +467,23 @@ suspend fun reset(): Boolean
 
 ## 6. 에러 처리
 
-### 6.1 `GoPassSdkException`
+### 6.1 예외와 인증 결과
 
 ```kotlin
 class GoPassSdkException(
     val code: String,
     override val message: String,
-    val causeCode: String?
+    val causeCode: String? = null,
 ) : Exception(message)
 ```
 
-- `code`: 외부 에러 코드
-- `causeCode`: 내부 원인 코드
+- `GoPassSdkException`을 받으면 `code`로 오류를 구분하세요.
+- `GoPassAuthResult.ServerAuthFailed`를 받으면 `errorCode`로 분기하세요. 표의 GP 번호는 `errorCode.externalCode`에서 확인할 수 있습니다.
+- 두 타입 모두 `causeCode`는 기술 지원용입니다. 값이 있으면 문의 시 GP 코드와 함께 전달하세요.
 
 ### 6.2 외부 에러 코드
 
-#### 초기화 관련
-
-| 코드 | Enum | 설명 |
-|------|------|------|
-| `GP001` | `INVALID_ARGUMENT` | 입력값 오류 |
-| `GP002` | `KIOSK_ALREADY_ENROLLED` | 이미 등록된 키오스크 |
-| `GP003` | `KIOSK_NOT_FOUND` | 키오스크 미등록 |
-| `GP004` | `KIOSK_INACTIVE` | 비활성 키오스크 |
-| `GP005` | `KIOSK_INVALID_ID_FORMAT` | 키오스크 ID 형식 오류 |
-| `GP006` | `INIT_FAILED` | 초기화 실패 |
-| `GP007` | `BLUETOOTH_DISABLED` | 블루투스 꺼짐 |
-| `GP008` | `BLUETOOTH_PERMISSION_DENIED` | 필수 블루투스 권한 거부 |
-| `GP009` | `BLUETOOTH_UNSUPPORTED_DEVICE` | 지원되지 않는 블루투스 환경 |
-
-#### 얼굴/휴대폰 인증 관련
-
-| 코드 | Enum | 설명 |
-|------|------|------|
-| `GP101` | `AUTH_TIMEOUT` | 인증 시간 초과 |
-| `GP102` | `AUTH_REJECTED` | 인증 거절 |
-| `GP103` | `AUTH_ERROR` | 인증 흐름 오류 |
-| `GP201` | `PHONE_AUTH_LANDMARK_EXPIRED` | 휴대폰 인증용 랜드마크 만료 |
-
-#### 공통
-
-| 코드 | Enum | 설명 |
-|------|------|------|
-| `GP901` | `NETWORK_ERROR` | 네트워크 오류 |
-| `GP902` | `SERVER_ERROR` | 서버 오류 |
-| `GP903` | `INVALID_API_KEY` | API Key 오류 |
-| `GP904` | `INTERNAL_ERROR` | 내부 오류 |
-| `GP905` | `RESET_FAILED` | reset 실패 |
-| `GP999` | `UNKNOWN` | 알 수 없는 오류 |
+[키오스크 SDK 에러 코드](../error_codes.md#3-kiosk-sdk)에서 호출한 API에 맞는 조치와 재시도 시점을 확인하세요.
 
 ### 6.3 처리 예시
 
@@ -498,14 +497,20 @@ try {
     )
 } catch (e: GoPassSdkException) {
     Log.e(TAG, "code=${e.code}, causeCode=${e.causeCode}, message=${e.message}")
+    // → "code=GP006, causeCode=IN-1101, message=초기화 중 문제가 발생하였습니다."
 }
 ```
 
 ```kotlin
 when (val result = GoPassKioskSdk.detection(nv21, width, height, rotation)) {
+    GoPassAuthResult.Authenticating -> Unit // 다음 프레임도 계속 전달
     is GoPassAuthResult.Success -> handleSuccess()
     is GoPassAuthResult.PrecheckGuide -> showGuide(result.reasons.firstOrNull()?.message.orEmpty())
-    is GoPassAuthResult.ServerAuthFailed -> showError(result.message)
+    is GoPassAuthResult.ServerAuthFailed -> {
+        Log.e(TAG, "errorCode=${result.errorCode}, externalCode=${result.errorCode.externalCode}, causeCode=${result.causeCode}, message=${result.message}")
+        // → "errorCode=LIVENESS_FAILED, externalCode=GP104, causeCode=IN-2012, message=라이브니스 인증에 실패하였습니다."
+        showError(result.message)
+    }
 }
 ```
 
@@ -524,7 +529,7 @@ A. 현재 인증 가능한 사용자가 준비되지 않은 상태일 때 반환
 ---
 
 **Q3. `detection()` 호출 시 `ALREADY_IN_PROGRESS`가 반환됩니다.**
-A. 이전 `detection()` 호출이 아직 처리 중인 상태입니다. 중복 호출이 발생하지 않도록 한 번에 하나의 요청만 처리하세요.
+A. 다른 호출이 진행 중이거나 라이브니스 검사에 필요한 프레임을 수집할 때 반환됩니다. 호출이 겹치지 않도록 한 번에 한 프레임씩 계속 전달하세요.
 
 ---
 
@@ -544,10 +549,10 @@ A. 다른 `KioskId`/`BeaconConfig` 로 재초기화해야 하거나, 앱에서 S
 ---
 
 **Q7. 문의 시 어떤 정보를 전달해야 하나요?**
-A. `GoPassSdkException`의 `code`와 `causeCode`를 함께 전달해 주세요.
+A. 예외는 `code`, 인증 실패는 `errorCode`와 `errorCode.externalCode`를 알려 주세요. 두 경우 모두 `message`와 함께 `causeCode`가 있으면 그 값도 전달해 주세요.
 
 ```kotlin
-// 로그 예시
+// GoPassSdkException 로그 예시
 Log.e(TAG, "code=${e.code}, causeCode=${e.causeCode}, message=${e.message}")
 // → "code=GP006, causeCode=IN-1101, message=초기화 중 문제가 발생하였습니다."
 ```
