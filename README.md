@@ -265,13 +265,13 @@ GhostPass 담당자에게 서비스 등록을 요청하면 **API Key** 및 키�
 
 **발급되는 정보:**
 
-| 항목 | 용도 |
-|------|------|
-| `API Key` | SDK 초기화 시 사용 |
-| `KioskId` | 키오스크 고유 식별자 (`svc` / `region` / `branch` / `seq`) |
-| `BeaconConfig` | BLE 비콘 설정값 (`uuid` / `major` / `minor`) |
-| Maven 저장소 | `https://ghostpass-ai.github.io/ghostpass-sdk-distribution/` |
-| Artifact 좌표 | `com.ghostpass:gopass-kiosk-sdk:{version}` |
+| 항목 | 용도                                                                        |
+|------|---------------------------------------------------------------------------|
+| `API Key` | SDK 초기화 시 사용                                                              |
+| `KioskId` | 키오스크 고유 식별자 (`svc` / `region` / `branch` / `seq`)                         |
+| `BeaconConfig` | BLE 비콘 설정값 (`uuid` / `major` / `minor`)                                   |
+| Maven 저장소 | `https://ghostpass-ai.github.io/ghostpass-sdk-distribution-dev/kiosk-sdk` |
+| Artifact 좌표 | `com.ghostpass:gopass-kiosk-sdk-dev:1.1.0`                                |
 
 ### 2.2 설치
 
@@ -302,26 +302,23 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.ghostpass:gopass-kiosk-sdk-dev:1.0.0")
+    implementation("com.ghostpass:gopass-kiosk-sdk-dev:1.1.0")
+
+    // 앱에서 코루틴과 CameraX 예제를 사용할 때 기존 의존성이 없으면 추가
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.camera:camera-core:1.4.1")
 }
 ```
 
-**3.** `AndroidManifest.xml` 에 권한을 추가합니다.
+**3.** 런타임 권한을 확인합니다.
 
-```xml
-<!-- 네트워크 -->
-<uses-permission android:name="android.permission.INTERNET" />
+카메라를 열기 전에 `CAMERA`, Android 12 이상에서는 SDK 초기화 전에 `BLUETOOTH_ADVERTISE` 권한을 확인하고 필요한 경우 요청하세요. 두 권한의 Manifest 선언은 Maven 연동 시 자동으로 병합됩니다.
 
-<!-- 카메라 (얼굴 인증) -->
-<uses-permission android:name="android.permission.CAMERA" />
-
-```
-
-> Android 12 (API 31) 이상에서는 `BLUETOOTH_ADVERTISE` 권한을 **런타임**에 직접 요청해야 합니다.
+서버 통신에 필요한 `android.permission.INTERNET`이 앱의 Manifest에 없으면 추가하세요.
 
 ### 2.3 SDK 초기화
 
-`GoPassKioskSdk.initialize()` 는 `suspend` 함수입니다. 코루틴 안에서 호출하세요.
+`GoPassKioskSdk.initialize()` 는 `suspend` 함수입니다. 코루틴 안에서 호출하세요. 예제의 `BuildConfig.GHOSTPASS_API_KEY`는 앱에서 설정한 값입니다. 초기화에 성공한 뒤 프레임 전달을 시작하세요.
 
 ```kotlin
 val kioskId = KioskId(
@@ -341,18 +338,13 @@ CoroutineScope(Dispatchers.IO).launch {
     try {
         GoPassKioskSdk.initialize(
             context      = applicationContext,
-            apiKey       = "YOUR_API_KEY",
+            apiKey       = BuildConfig.GHOSTPASS_API_KEY,
             kioskId      = kioskId,
             beaconConfig = beaconConfig
         )
         // 초기화 완료 — 인증 준비 상태 
     } catch (e: GoPassSdkException) {
-        Log.e(TAG, "초기화 실패: $e")
-        // [GP006] 초기화 중 문제가 발생하였습니다. (Internal: IN-1300)
-        val code = e.code
-        val message = e.message
-        val internalCode = e.causeCode
-
+        Log.e(TAG, "code=${e.code}, causeCode=${e.causeCode}, message=${e.message}")
         when (e.code) {
           "GP001" -> {
               // invalid argument 처리
@@ -367,43 +359,58 @@ CoroutineScope(Dispatchers.IO).launch {
 
 초기화 성공 후 키오스크는 BLE 비콘을 광고하고, GhostPass 서버 연결을 자동으로 수립합니다.
 
+라이브니스 검사는 기본적으로 꺼져 있습니다. `GoPassKioskSdk.setLivenessEnabled(true)`로 켜면 얼굴 인증과 휴대폰 인증 준비에 적용되며 `reset()` 후에도 설정이 유지됩니다.
+
 ### 2.4 얼굴 인증
 
-카메라에서 추출한 YUV 프레임을 `GoPassKioskSdk.detection()` 에 지속적으로 전달합니다.
+CameraX의 YUV 프레임을 NV21로 변환해 `GoPassKioskSdk.detection()`에 전달합니다. 아래 두 예제는 각각 별도의 `ImageAnalysis.Analyzer`에 넣는 코드입니다. 앱에서 `convertToNV21()`과 화면에 연결된 `analyzerScope`를 준비하세요. 분석은 단일 스레드에서 순차 실행하고, 이전 요청이 끝나기 전에 도착한 프레임은 건너뜁니다.
+
+`Authenticating`이면 이후 프레임을 계속 전달하세요. 예제는 한 번의 인증 시도에 하나의 분석기를 사용합니다. 최종 결과나 예외를 받으면 이후 프레임을 무시합니다. 새 인증을 시작할 때 새 분석기를 등록하세요.
 
 ```kotlin
-// CameraX ImageAnalysis.Analyzer 구현 예시
+@Volatile private var finished = false
+private var frameJob: kotlinx.coroutines.Job? = null
+
 override fun analyze(image: ImageProxy) {
-    if (image.format != ImageFormat.YUV_420_888) { image.close(); return }
+    try {
+        if (frameJob?.isCompleted == false || finished || image.format != ImageFormat.YUV_420_888) return
+        val nv21 = convertToNV21(image)
+        val width = image.width
+        val height = image.height
+        val rotation = image.imageInfo.rotationDegrees
 
-    val nv21 = convertToNV21(image)  // YUV → NV21 변환
-    val width = image.width
-    val height = image.height
-    val rotation = image.imageInfo.rotationDegrees
-    image.close()
+        frameJob = analyzerScope.launch {
+            try {
+                val result = GoPassKioskSdk.detection(
+                    faceImage       = nv21,
+                    width           = width,
+                    height          = height,
+                    rotationDegrees = rotation
+                )
 
-    analyzerScope.launch {
-        val result = GoPassKioskSdk.detection(
-            faceImage       = nv21,
-            width           = width,
-            height          = height,
-            rotationDegrees = rotation
-        )
-
-        when (result) {
-            is GoPassAuthResult.Success -> {
-                // 인증 완료 → 게이트 개방, 결제 승인 등
-            }
-            is GoPassAuthResult.PrecheckGuide -> {
-                // 얼굴 검출 실패 → 사용자 안내 메시지 표시
-                val message = result.reasons.firstOrNull()?.message ?: ""
-                showGuideText(message)
-            }
-            is GoPassAuthResult.ServerAuthFailed -> {
-                // 서버 인증 실패 (타임아웃, 앱 거절 등)
-                showErrorText(result.message)
+                finished = result is GoPassAuthResult.Success || result is GoPassAuthResult.ServerAuthFailed
+                when (result) {
+                    GoPassAuthResult.Authenticating -> Unit
+                    is GoPassAuthResult.Success -> {
+                        // 인증 완료 → 게이트 개방, 결제 승인 등
+                    }
+                    is GoPassAuthResult.PrecheckGuide -> {
+                        // 얼굴 상태 또는 인증 진행 상황 안내
+                        val message = result.reasons.firstOrNull()?.message ?: ""
+                        showGuideText(message)
+                    }
+                    is GoPassAuthResult.ServerAuthFailed -> {
+                        // 인증 실패 (라이브니스 검사 실패, 타임아웃, 앱 거절 등)
+                        showErrorText(result.message)
+                    }
+                }
+            } catch (e: GoPassSdkException) {
+                finished = true
+                Log.e(TAG, "code=${e.code}, causeCode=${e.causeCode}, message=${e.message}")
             }
         }
+    } finally {
+        image.close()
     }
 }
 ```
@@ -412,69 +419,84 @@ override fun analyze(image: ImageProxy) {
 
 | 타입 | 설명 |
 |------|------|
-| `Success` | 최종 인증 성공 |
-| `PrecheckGuide(reasons)` | 얼굴 검출 실패 — `reasons[0].message` 를 화면에 표시 |
-| `ServerAuthFailed(message)` | 서버 인증 실패 (앱 거절 · 타임아웃 등) |
+| `Authenticating` | 인증 진행 중. 다음 프레임도 계속 전달해 최종 결과 확인 |
+| `Success(deviceId)` | 최종 인증 성공 |
+| `PrecheckGuide(reasons)` | 얼굴 상태나 대기 상태에 맞는 안내 표시 |
+| `ServerAuthFailed` | [`errorCode`별 대응 방법](docs/error_codes.md#3-kiosk-sdk) 확인 |
 
 ### 2.5 휴대폰 인증
 
   휴대폰 인증은 preparePhoneAuth() 와 submitPhoneAuth() 의 2단계로 진행합니다.
 
   1. preparePhoneAuth() 로 얼굴 검증을 수행합니다.
-  2. Success 가 반환되면 submitPhoneAuth(deviceId) 를 호출합니다.
+  2. 준비에 성공하면 [파트너 서버에 매핑해 둔 기기 ID](#14-deviceid와-유저-매핑)를 사용해 `submitPhoneAuth(deviceId)`를 호출합니다.
+     준비 결과의 `deviceId`는 빈 문자열입니다. 제출 결과가 `Success`일 때만 인증을 승인하세요. 아래 `targetDeviceId`는 파트너 서버에서 확인한 값입니다.
+
 ```kotlin
-  override fun analyze(image: ImageProxy) {
-      if (image.format != ImageFormat.YUV_420_888) {
-          image.close()
-          return
-      }
+@Volatile private var finished = false
+private var frameJob: kotlinx.coroutines.Job? = null
 
-      val nv21 = convertToNV21(image)
-      val width = image.width
-      val height = image.height
-      val rotation = image.imageInfo.rotationDegrees
-      image.close()
+override fun analyze(image: ImageProxy) {
+    try {
+        if (frameJob?.isCompleted == false || finished || image.format != ImageFormat.YUV_420_888) return
+        val nv21 = convertToNV21(image)
+        val width = image.width
+        val height = image.height
+        val rotation = image.imageInfo.rotationDegrees
 
-      analyzerScope.launch {
-          val prepareResult = GoPassKioskSdk.preparePhoneAuth(
-              faceImage = nv21,
-              width = width,
-              height = height,
-              rotationDegrees = rotation
-          )
+        frameJob = analyzerScope.launch {
+            try {
+                val prepareResult = GoPassKioskSdk.preparePhoneAuth(
+                    faceImage = nv21,
+                    width = width,
+                    height = height,
+                    rotationDegrees = rotation
+                )
 
-          when (prepareResult) {
-              is GoPassAuthResult.Success -> {
-                  val submitResult = GoPassKioskSdk.submitPhoneAuth(
-                      deviceId = "USER_DEVICE_ID"
-                  )
+                finished = prepareResult is GoPassAuthResult.Success || prepareResult is GoPassAuthResult.ServerAuthFailed
+                when (prepareResult) {
+                    GoPassAuthResult.Authenticating -> Unit
+                    is GoPassAuthResult.Success -> {
+                        val submitResult = GoPassKioskSdk.submitPhoneAuth(
+                            deviceId = targetDeviceId
+                        )
 
-                  when (submitResult) {
-                      is GoPassAuthResult.Success -> {
-                          // 휴대폰 인증 완료
-                      }
-                      is GoPassAuthResult.PrecheckGuide -> {
-                          val message = submitResult.reasons.firstOrNull()?.message ?: ""
-                          showGuideText(message)
-                      }
-                      is GoPassAuthResult.ServerAuthFailed -> {
-                          showErrorText(submitResult.message)
-                      }
-                  }
-              }
+                        when (submitResult) {
+                            GoPassAuthResult.Authenticating -> Unit
+                            is GoPassAuthResult.Success -> {
+                                // 휴대폰 인증 완료
+                            }
+                            is GoPassAuthResult.PrecheckGuide -> {
+                                val message = submitResult.reasons.firstOrNull()?.message ?: ""
+                                showGuideText(message)
+                            }
+                            is GoPassAuthResult.ServerAuthFailed -> {
+                                showErrorText(submitResult.message)
+                            }
+                        }
+                    }
 
-              is GoPassAuthResult.PrecheckGuide -> {
-                  val message = prepareResult.reasons.firstOrNull()?.message ?: ""
-                  showGuideText(message)
-              }
+                    is GoPassAuthResult.PrecheckGuide -> {
+                        val message = prepareResult.reasons.firstOrNull()?.message ?: ""
+                        showGuideText(message)
+                    }
 
-              is GoPassAuthResult.ServerAuthFailed -> {
-                  showErrorText(prepareResult.message)
-              }
-          }
-      }
-  }
+                    is GoPassAuthResult.ServerAuthFailed -> {
+                        showErrorText(prepareResult.message)
+                    }
+                }
+            } catch (e: GoPassSdkException) {
+                finished = true
+                Log.e(TAG, "code=${e.code}, causeCode=${e.causeCode}, message=${e.message}")
+            }
+        }
+    } finally {
+        image.close()
+    }
+}
 ```
+휴대폰 인증 API는 호출 안에서 결과를 반환합니다. 예제의 `Authenticating` 분기는 얼굴 인증과 결과 타입을 공유하기 때문에 포함했습니다.
+
 휴대폰 인증 참고 사항:
 
 | 항목 | 설명 |
@@ -482,7 +504,7 @@ override fun analyze(image: ImageProxy) {
 | preparePhoneAuth() | 얼굴 검증을 먼저 수행하고, 성공 시 휴대폰 인증 요청이 가능한 상태가 됩니다 |
 | submitPhoneAuth(deviceId) | deviceId 기준으로 휴대폰 인증을 요청하고 결과를 반환합니다 |
 | 준비 유효 시간 | preparePhoneAuth() 성공 후 30초 이내에 submitPhoneAuth() 를 호출해야 합니다 |
-| 결과 대기 시간 | submitPhoneAuth() 는 현재 최대 8초 동안 결과를 기다립니다 |
+| 결과 대기 시간 | 결과 대기 시간은 최대 8초이며 세션 생성과 전송 시간은 별도입니다 |
 
 > 📄 상세한 API Reference와 에러 처리는 [Android 키오스크 연동 가이드](docs/Android/kiosk_guide_kr.md)를 참고하세요.     
 
